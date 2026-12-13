@@ -1,0 +1,1 @@
+The supplied Attendance Comparison source archive contains its analyzer and data-access modules as top-level Python files, not inside an analyzer package. They are intentionally preserved in database_comparison/ to avoid breaking their existing imports and runtime behavior.

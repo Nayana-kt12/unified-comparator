@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Unified Comparator</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: Segoe UI, Arial, sans-serif; background: #f3f6fb; color: #172033; }
+    main { max-width: 1000px; margin: 70px auto; padding: 24px; }
+    h1 { text-align: center; margin-bottom: 8px; }
+    .sub { text-align: center; color: #667085; margin-bottom: 38px; }
+    .cards { display: grid; grid-template-columns: repeat(auto-fit,minmax(260px,1fr)); gap: 22px; }
+    .card { display: block; text-decoration: none; color: inherit; background: white; border: 1px solid #e1e7f0; border-radius: 18px; padding: 30px; box-shadow: 0 8px 28px #182c4b0d; transition: .18s; }
+    .card:hover { transform: translateY(-4px); box-shadow: 0 14px 34px #182c4b1a; }
+    .icon { font-size: 34px; }
+    h2 { margin: 18px 0 10px; }
+    p { color: #667085; line-height: 1.6; min-height: 76px; }
+    .open { display: inline-block; margin-top: 10px; background: #2459a6; color: white; padding: 11px 16px; border-radius: 9px; }
+    .excel .open { background: #16805d; }
+    footer { text-align: center; color: #98a2b3; margin-top: 38px; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Unified Comparator</h1>
+    <div class="sub">Choose an application to get started</div>
+    <section class="cards">
+      <a class="card" href="{{ db_url }}">
+        <div class="icon">🗄️</div>
+        <h2>DB Comparison</h2>
+        <p>Compare attendance records between the client and company databases, review mismatches and use AI-based analysis.</p>
+        <span class="open">Open DB Comparison →</span>
+      </a>
+      <a class="card excel" href="{{ excel_url }}">
+        <div class="icon">📊</div>
+        <h2>Excel Comparison</h2>
+        <p>Upload Excel workbooks, map columns, compare records and generate comparison reports.</p>
+        <span class="open">Open Excel Comparison →</span>
+      </a>
+    </section>
+    <footer>Unified Comparator</footer>
+  </main>
+</body>
+</html>
