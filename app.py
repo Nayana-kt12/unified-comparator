@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parent
 DB_DIR = ROOT / "database_comparison"
 EXCEL_DIR = ROOT / "excel_comparison"
 HOST = os.getenv("DASHBOARD_HOST", "127.0.0.1")
-DASHBOARD_PORT = int(os.getenv("DASHBOARD_PORT", "8000"))
+DASHBOARD_PORT = int(os.getenv("DASHBOARD_PORT", "8002"))
 DB_PORT = int(os.getenv("DB_COMPARISON_PORT", "5000"))
 EXCEL_PORT = int(os.getenv("EXCEL_COMPARISON_PORT", "8501"))
 
