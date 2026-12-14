@@ -1,735 +1,275 @@
-
 import hashlib
 import os
-import hashlib
+import uuid
 from io import BytesIO
 
-
-import streamlit as st
 import pandas as pd
+from flask import (
+    Flask, abort, flash, redirect, render_template, request,
+    send_file, session, url_for
+)
 from botocore.exceptions import BotoCoreError, ClientError
 
 from comparator import (
     compare_workbooks,
     generate_excel_report,
     build_column_mapping,
-    column_mapping_pairs,
 )
-
 from bedrock_mapper import suggest_column_mapping
+from excel_reader import read_sheet_columns, read_sheet_with_detected_header
 
-from excel_reader import (
-    read_sheet_columns,
-    read_sheet_with_detected_header,
-)
+app = Flask(__name__)
+app.secret_key = os.getenv("FLASK_SECRET_KEY", "change-this-secret-in-production")
+app.config["MAX_CONTENT_LENGTH"] = 100 * 1024 * 1024
 
-
-# --------------------------------------------------
-# PAGE CONFIGURATION
-# --------------------------------------------------
-
-st.set_page_config(
-    page_title="Excel Smart Comparator",
-    page_icon="📊",
-    layout="wide"
-)
+# Per-process session workspace. For multi-worker production deployments,
+# replace this dictionary with Redis/database-backed storage.
+WORKSPACES = {}
+ALLOWED_EXTENSIONS = {".xlsx", ".xlsm", ".xls"}
 
 
-# --------------------------------------------------
-# CUSTOM UI DESIGN
-# --------------------------------------------------
-
-st.markdown("""
-<style>
-
-.stApp {
-    background-color: #eaf2f8;
-}
-
-[data-testid="stAppViewContainer"] {
-    background-color: #eaf2f8;
-}
-
-.block-container {
-    padding-top: 2rem;
-}
-
-[data-testid="stSidebar"] {
-    background-color: #d6e6f5;
-}
-
-[data-testid="stHeader"] {
-    background-color: #eaf2f8;
-}
-
-.hero {
-    background: linear-gradient(120deg, #123b63, #247ba0);
-    color: white;
-    padding: 22px 26px;
-    border-radius: 16px;
-    margin-bottom: 20px;
-}
-
-.hero h1 {
-    color: white;
-}
-
-.hero p {
-    color: #eaf5ff;
-}
-
-</style>
-""", unsafe_allow_html=True)
+def _workspace():
+    workspace_id = session.get("excel_workspace_id")
+    if not workspace_id:
+        workspace_id = uuid.uuid4().hex
+        session["excel_workspace_id"] = workspace_id
+    return WORKSPACES.setdefault(workspace_id, {})
 
 
-st.markdown(
-    """
-    <div class="hero">
-        <h1>📊 Excel Smart Comparator</h1>
-        <p>
-        Compare two workbooks, identify matching columns
-        and rows, calculate numeric differences and
-        export an audit-ready Excel report.
-        </p>
-    </div>
-    """,
-    unsafe_allow_html=True
-)
-
-
-# --------------------------------------------------
-# SIDEBAR SETTINGS
-# --------------------------------------------------
-
-with st.sidebar:
-
-    st.header("Settings")
-
-    use_bedrock = st.toggle(
-        "Use Claude Sonnet via AWS Bedrock",
-        value=True
+def _load_workbook(file_bytes, filename):
+    suffix = os.path.splitext(filename or "")[1].lower()
+    if suffix not in ALLOWED_EXTENSIONS:
+        raise ValueError("Only .xlsx, .xlsm and .xls files are supported.")
+    options = (
+        {"engine_kwargs": {"read_only": False}}
+        if suffix in {".xlsx", ".xlsm"} else {}
     )
+    return pd.ExcelFile(BytesIO(file_bytes), **options)
 
-    st.caption(
-        "Claude AI identifies abbreviations and "
-        "semantically equivalent column names."
-    )
 
-    model_id = st.text_input(
-        "Claude Sonnet Bedrock model ID",
-        value="global.anthropic.claude-sonnet-5-5"
-    )
+def _prepare_workspace(old_bytes, old_name, new_bytes, new_name, settings):
+    old_excel = _load_workbook(old_bytes, old_name)
+    new_excel = _load_workbook(new_bytes, new_name)
+    old_sheet = settings.get("old_sheet") or old_excel.sheet_names[0]
+    if old_sheet not in old_excel.sheet_names:
+        old_sheet = old_excel.sheet_names[0]
 
-    region = st.text_input(
-        "AWS region",
-        value=os.getenv(
-            "AWS_DEFAULT_REGION",
-            "ap-south-1"
+    df1 = read_sheet_with_detected_header(old_excel, old_sheet)
+    sheet_scores = {}
+    for candidate in new_excel.sheet_names:
+        candidate_columns = read_sheet_columns(new_excel, candidate)
+        candidate_frame = pd.DataFrame(columns=candidate_columns)
+        candidate_mapping = build_column_mapping(df1, candidate_frame)
+        sheet_scores[candidate] = sum(
+            value is not None for value in candidate_mapping.values()
         )
-    )
+    recommended = max(new_excel.sheet_names, key=lambda name: sheet_scores[name])
+    new_sheet = settings.get("new_sheet") or recommended
+    if new_sheet not in new_excel.sheet_names:
+        new_sheet = recommended
+    df2 = read_sheet_with_detected_header(new_excel, new_sheet)
 
-    threshold = st.slider(
-        "Row match threshold",
-        min_value=0.50,
-        max_value=1.00,
-        value=0.75,
-        step=0.05,
-        help=(
-            "Used when there is no common ID column. "
-            "Controls row similarity matching."
-        )
-    )
+    ai_mapping, ai_error = {}, None
+    use_bedrock = settings.get("use_bedrock", True)
+    model_id = settings.get("model_id", "global.anthropic.claude-sonnet-5-5").strip()
+    region = settings.get("region", os.getenv("AWS_DEFAULT_REGION", "ap-south-1")).strip()
+    if use_bedrock:
+        try:
+            ai_mapping = suggest_column_mapping(
+                old_columns=list(df1.columns),
+                new_columns=list(df2.columns),
+                model_id=model_id,
+                region=region,
+                df_old=df1,
+                df_new=df2,
+            )
+        except (BotoCoreError, ClientError, ValueError) as exc:
+            ai_error = str(exc)
 
-    st.divider()
+    auto_mapping = build_column_mapping(df1, df2, suggested=ai_mapping)
+    manual_mapping = settings.get("manual_mapping", {}).copy()
 
-    st.caption(
-        "AWS credentials are read using the standard "
-        "AWS credential chain."
-    )
+    # Match the original Streamlit implementation's validation and one-to-one ownership.
+    for old_col, new_col in list(manual_mapping.items()):
+        if old_col not in df1.columns or (new_col is not None and new_col not in df2.columns):
+            manual_mapping.pop(old_col, None)
+    owners = {}
+    for old_col, new_col in manual_mapping.items():
+        if new_col is not None:
+            owners[new_col] = old_col
+    for old_col, new_col in list(manual_mapping.items()):
+        if new_col is not None and owners.get(new_col) != old_col:
+            manual_mapping.pop(old_col, None)
+
+    effective = auto_mapping.copy()
+    for old_col, new_col in manual_mapping.items():
+        if new_col is not None:
+            for other_col in effective:
+                if other_col == old_col:
+                    continue
+                existing = effective[other_col]
+                if isinstance(existing, (list, tuple)):
+                    remaining = [match for match in existing if match != new_col]
+                    effective[other_col] = remaining[0] if len(remaining) == 1 else remaining or None
+                elif existing == new_col:
+                    effective[other_col] = None
+        effective[old_col] = new_col
+
+    unmatched = [c for c in df2.columns if c not in {
+        match for value in effective.values()
+        for match in (value if isinstance(value, (list, tuple)) else [value])
+        if match is not None
+    }]
+    workspace = _workspace()
+    workspace.update({
+        "old_bytes": old_bytes, "new_bytes": new_bytes,
+        "old_name": old_name, "new_name": new_name,
+        "old_sheet": old_sheet, "new_sheet": new_sheet,
+        "old_sheets": old_excel.sheet_names, "new_sheets": new_excel.sheet_names,
+        "sheet_scores": sheet_scores, "recommended_sheet": recommended,
+        "df1": df1, "df2": df2, "ai_mapping": ai_mapping,
+        "ai_error": ai_error, "auto_mapping": auto_mapping,
+        "manual_mapping": manual_mapping, "effective_mapping": effective,
+        "unmatched_columns": unmatched, "settings": settings,
+        "result": None, "report_bytes": None,
+    })
 
 
-# --------------------------------------------------
-# FILE UPLOAD
-# --------------------------------------------------
-
-col1, col2 = st.columns(2)
-
-with col1:
-
-    old_file = st.file_uploader(
-        "Upload first Excel file (baseline)",
-        type=["xlsx", "xlsm", "xls"],
-        key="old_excel"
-    )
-
-with col2:
-
-    new_file = st.file_uploader(
-        "Upload second Excel file (new version)",
-        type=["xlsx", "xlsm", "xls"],
-        key="new_excel"
-    )
+@app.get("/health")
+def health():
+    return {"status": "ok", "service": "Excel Smart Comparator"}
 
 
-# --------------------------------------------------
-# MAIN APPLICATION
-# --------------------------------------------------
+@app.route("/", methods=["GET", "POST"])
+def index():
+    workspace = _workspace()
+    if request.method == "POST":
+        try:
+            old_upload = request.files.get("old_file")
+            new_upload = request.files.get("new_file")
+            if not old_upload or not new_upload or not old_upload.filename or not new_upload.filename:
+                raise ValueError("Upload both the baseline and updated Excel workbooks.")
 
-if old_file is not None and new_file is not None:
+            old_bytes, new_bytes = old_upload.read(), new_upload.read()
+            settings = {
+                "old_sheet": request.form.get("old_sheet") or None,
+                "new_sheet": request.form.get("new_sheet") or None,
+                "use_bedrock": request.form.get("use_bedrock") == "on",
+                "model_id": request.form.get("model_id", "global.anthropic.claude-sonnet-5-5"),
+                "region": request.form.get("region", os.getenv("AWS_DEFAULT_REGION", "ap-south-1")),
+                "threshold": float(request.form.get("threshold", "0.75")),
+                "manual_mapping": {},
+            }
+            if not 0.50 <= settings["threshold"] <= 1.00:
+                raise ValueError("Row match threshold must be between 0.50 and 1.00.")
+            _prepare_workspace(old_bytes, old_upload.filename, new_bytes, new_upload.filename, settings)
+            flash("Workbooks loaded. Review the worksheet and column mappings below.", "success")
+        except Exception as exc:
+            flash(f"Could not read the workbooks: {exc}", "error")
+        return redirect(url_for("index"))
 
+    dashboard_url = os.getenv("DASHBOARD_URL", "http://127.0.0.1:8002/")
+    return render_template("excel_index.html", w=workspace, dashboard_url=dashboard_url)
+
+
+@app.post("/select-sheets")
+def select_sheets():
+    w = _workspace()
+    if not w.get("old_bytes"):
+        abort(400, "Upload both workbooks first.")
     try:
+        settings = w["settings"].copy()
+        settings["old_sheet"] = request.form.get("old_sheet")
+        settings["new_sheet"] = request.form.get("new_sheet")
+        settings["use_bedrock"] = request.form.get("use_bedrock") == "on"
+        settings["model_id"] = request.form.get("model_id", settings["model_id"])
+        settings["region"] = request.form.get("region", settings["region"])
+        settings["threshold"] = float(request.form.get("threshold", settings["threshold"]))
+        settings["manual_mapping"] = {}
+        _prepare_workspace(w["old_bytes"], w["old_name"], w["new_bytes"], w["new_name"], settings)
+        flash("Worksheet selection updated and mappings recalculated.", "success")
+    except Exception as exc:
+        flash(str(exc), "error")
+    return redirect(url_for("index"))
 
-        # Read workbooks
-        old_bytes = old_file.getvalue()
-        new_bytes = new_file.getvalue()
 
-        old_engine_options = (
-            {"engine_kwargs": {"read_only": False}}
-            if old_file.name.lower().endswith((".xlsx", ".xlsm"))
-            else {}
+@app.post("/mapping")
+def update_mapping():
+    w = _workspace()
+    if not w.get("df1") is not None:
+        abort(400, "Upload workbooks first.")
+    old_col = request.form.get("old_column")
+    new_col = request.form.get("new_column") or None
+    if old_col not in w["df1"].columns or (new_col is not None and new_col not in w["df2"].columns):
+        abort(400, "Invalid column mapping.")
+    manual = w["manual_mapping"].copy()
+    for existing_col, existing_match in list(manual.items()):
+        if existing_col == old_col or (new_col is not None and existing_match == new_col):
+            manual.pop(existing_col, None)
+    manual[old_col] = new_col
+    settings = w["settings"].copy()
+    settings["manual_mapping"] = manual
+    # Rebuild mapping without repeating the Bedrock call.
+    auto = w["auto_mapping"]
+    effective = auto.copy()
+    for source, target in manual.items():
+        if target is not None:
+            for other in effective:
+                if other == source:
+                    continue
+                value = effective[other]
+                if isinstance(value, (list, tuple)):
+                    remaining = [x for x in value if x != target]
+                    effective[other] = remaining[0] if len(remaining) == 1 else remaining or None
+                elif value == target:
+                    effective[other] = None
+        effective[source] = target
+    used = {x for value in effective.values() for x in (value if isinstance(value, (list, tuple)) else [value]) if x is not None}
+    w["manual_mapping"] = manual
+    w["effective_mapping"] = effective
+    w["unmatched_columns"] = [c for c in w["df2"].columns if c not in used]
+    w["result"] = None
+    w["report_bytes"] = None
+    w["settings"] = settings
+    flash("Manual column mapping updated.", "success")
+    return redirect(url_for("index"))
+
+
+@app.post("/compare")
+def compare():
+    w = _workspace()
+    if w.get("df1") is None or w.get("df2") is None:
+        abort(400, "Upload both workbooks first.")
+    try:
+        threshold = float(w["settings"].get("threshold", 0.75))
+        result = compare_workbooks(
+            w["df1"], w["df2"],
+            mapping=w["effective_mapping"],
+            threshold=threshold,
         )
-        new_engine_options = (
-            {"engine_kwargs": {"read_only": False}}
-            if new_file.name.lower().endswith((".xlsx", ".xlsm"))
-            else {}
-        )
-        xls1 = pd.ExcelFile(BytesIO(old_bytes), **old_engine_options)
-        xls2 = pd.ExcelFile(BytesIO(new_bytes), **new_engine_options)
-
-        # --------------------------------------------------
-        # SHEET SELECTION
-        # --------------------------------------------------
-
-        st.subheader("Select Worksheets")
-
-        s1, s2 = st.columns(2)
-
-        with s1:
-
-            sheet1 = st.selectbox(
-                "First workbook sheet",
-                xls1.sheet_names,
-                key="sheet1"
-            )
-
-        df1 = read_sheet_with_detected_header(
-            xls1,
-            sheet1
-        )
-
-        sheet_match_scores = {}
-        for candidate_sheet in xls2.sheet_names:
-            candidate_columns = read_sheet_columns(
-                xls2,
-                candidate_sheet
-            )
-            candidate_frame = pd.DataFrame(columns=candidate_columns)
-            candidate_mapping = build_column_mapping(
-                df1,
-                candidate_frame
-            )
-            sheet_match_scores[candidate_sheet] = sum(
-                value is not None
-                for value in candidate_mapping.values()
-            )
-
-        recommended_sheet = max(
-            xls2.sheet_names,
-            key=lambda name: sheet_match_scores[name]
-        )
-        sheet2_key = "sheet2_" + hashlib.sha256(
-            old_bytes + b"\0" + new_bytes + sheet1.encode("utf-8")
-        ).hexdigest()[:12]
-
-        with s2:
-
-            sheet2 = st.selectbox(
-                "Second workbook sheet",
-                xls2.sheet_names,
-                index=xls2.sheet_names.index(recommended_sheet),
-                key=sheet2_key
-            )
-
-        st.caption(
-            f"Recommended second sheet: {recommended_sheet} "
-            f"({sheet_match_scores[recommended_sheet]} matching headers)."
-        )
-
-        df2 = read_sheet_with_detected_header(
-            xls2,
-            sheet2
-        )
-
-        # --------------------------------------------------
-        # WORKBOOK PREVIEW
-        # --------------------------------------------------
-
-        st.subheader("Workbook Preview")
-
-        p1, p2 = st.columns(2)
-
-        with p1:
-
-            st.metric(
-                "First workbook",
-                f"{len(df1):,} rows · {len(df1.columns)} columns"
-            )
-
-            st.caption(
-                f"Selected sheet: {sheet1} · Detected header: "
-                f"Excel row {df1.attrs.get('detected_header_row', 'not found')}"
-            )
-
-            st.dataframe(
-                df1.head(8),
-                use_container_width=True
-            )
-
-        with p2:
-
-            st.metric(
-                "Second workbook",
-                f"{len(df2):,} rows · {len(df2.columns)} columns"
-            )
-
-            st.caption(
-                f"Selected sheet: {sheet2} · Detected header: "
-                f"Excel row {df2.attrs.get('detected_header_row', 'not found')}"
-            )
-
-            st.dataframe(
-                df2.head(8),
-                use_container_width=True
-            )
-
-        # --------------------------------------------------
-        # COLUMN MAPPING
-        # --------------------------------------------------
-
-        st.subheader("Column Mapping")
-
-        # Unique mapping key for selected workbooks and sheets
-        file_hash = hashlib.md5(
-            old_bytes + new_bytes
-        ).hexdigest()
-
-        mapping_key = (
-            f"claude_mapping_{file_hash}_{sheet1}_{sheet2}"
-        )
-        result_key = f"{mapping_key}_excluding-doj-esic-uan-v3"
-        ai_config_hash = hashlib.sha256(
-            f"{model_id.strip()}\0{region.strip()}".encode("utf-8")
-        ).hexdigest()[:12]
-        ai_mapping_key = f"{mapping_key}_ai_{ai_config_hash}"
-        ai_error_key = f"{ai_mapping_key}_error"
-
-        # Clear AI mapping if Bedrock is disabled
-        if not use_bedrock:
-            for key in list(st.session_state):
-                if key.startswith(f"{mapping_key}_ai_"):
-                    st.session_state.pop(key, None)
-
-        # --------------------------------------------------
-        # CLAUDE AI MAPPING
-        # --------------------------------------------------
-
-        if use_bedrock:
-            st.info(
-                "Claude Sonnet automatically analyzes column names "
-                "for abbreviations and equivalent fields."
-            )
-
-            if (
-                ai_mapping_key not in st.session_state
-                and ai_error_key not in st.session_state
-            ):
-                try:
-                    with st.spinner(
-                        "Claude Sonnet is analyzing column names..."
-                    ):
-                        st.session_state[ai_mapping_key] = suggest_column_mapping(
-                            old_columns=list(df1.columns),
-                            new_columns=list(df2.columns),
-                            model_id=model_id.strip(),
-                            region=region.strip(),
-                            df_old=df1,
-                            df_new=df2
-                        )
-                except (BotoCoreError, ClientError, ValueError) as e:
-                    st.session_state[ai_error_key] = str(e)
-
-            if ai_error_key in st.session_state:
-                st.error(
-                    f"Claude Bedrock error: {st.session_state[ai_error_key]}"
-                )
-            else:
-                ai_mapping = st.session_state[ai_mapping_key]
-                st.caption(
-                    f"Claude identified {len(ai_mapping)} column matches."
-                )
-
-        # --------------------------------------------------
-        # AUTOMATIC + AI MAPPING
-        # --------------------------------------------------
-
-        ai_mapping = (
-            st.session_state.get(ai_mapping_key, {})
-            if use_bedrock
-            else {}
-        )
-
-        auto_mapping = build_column_mapping(
-            df1,
-            df2,
-            suggested=ai_mapping
-        )
-
-        manual_mapping_key = f"{mapping_key}_manual"
-        manual_mapping = st.session_state.get(
-            manual_mapping_key,
-            {}
-        ).copy()
-
-        for old_column, new_column in list(manual_mapping.items()):
-            if (
-                old_column not in df1.columns
-                or (
-                    new_column is not None
-                    and new_column not in df2.columns
-                )
-            ):
-                manual_mapping.pop(old_column, None)
-
-        manual_owners = {}
-        for old_column, new_column in manual_mapping.items():
-            if new_column is not None:
-                manual_owners[new_column] = old_column
-        for old_column, new_column in list(manual_mapping.items()):
-            if (
-                new_column is not None
-                and manual_owners[new_column] != old_column
-            ):
-                manual_mapping.pop(old_column, None)
-
-        def update_manual_mapping(old_column, new_column):
-            for existing_column, existing_match in list(
-                manual_mapping.items()
-            ):
-                if (
-                    existing_column == old_column
-                    or (
-                        new_column is not None
-                        and existing_match == new_column
-                    )
-                ):
-                    manual_mapping.pop(existing_column, None)
-            manual_mapping[old_column] = new_column
-
-        def build_effective_mapping():
-            effective = auto_mapping.copy()
-            for old_column, new_column in manual_mapping.items():
-                if new_column is not None:
-                    for other_column in effective:
-                        if other_column == old_column:
-                            continue
-                        existing_match = effective[other_column]
-                        if isinstance(existing_match, (list, tuple)):
-                            remaining_matches = [
-                                match
-                                for match in existing_match
-                                if match != new_column
-                            ]
-                            effective[other_column] = (
-                                remaining_matches[0]
-                                if len(remaining_matches) == 1
-                                else remaining_matches or None
-                            )
-                        elif existing_match == new_column:
-                            effective[other_column] = None
-                effective[old_column] = new_column
-            return effective
-
-        second_column_widget_keys = {
-            column: f"{manual_mapping_key}_second_{index}"
-            for index, column in enumerate(df1.columns)
-        }
-
-        effective_mapping = build_effective_mapping()
-        for old_column, widget_key in second_column_widget_keys.items():
-            if (
-                effective_mapping.get(old_column) is None
-                or old_column in manual_mapping
-            ):
-                if widget_key in st.session_state:
-                    selected_column = st.session_state[widget_key]
-                    if (
-                        selected_column is not None
-                        and selected_column not in df2.columns
-                    ):
-                        selected_column = None
-                    if selected_column != manual_mapping.get(old_column):
-                        update_manual_mapping(old_column, selected_column)
-            else:
-                st.session_state.pop(widget_key, None)
-
-        effective_mapping = build_effective_mapping()
-        effective_mapping = build_effective_mapping()
-        mapped_columns = {
-            column
-            for _, column in column_mapping_pairs(effective_mapping)
-            if column is not None
-        }
-        unmatched_columns = [
-            column for column in df2.columns if column not in mapped_columns
-        ]
-        unmatched_column_widget_key = (
-            f"{mapping_key}_unmatched_second_column"
-        )
-        if (
-            unmatched_column_widget_key in st.session_state
-            and st.session_state[unmatched_column_widget_key]
-            not in unmatched_columns
-        ):
-            st.session_state.pop(unmatched_column_widget_key)
-
-        st.session_state[manual_mapping_key] = manual_mapping
-        for old_column, widget_key in second_column_widget_keys.items():
-            if old_column in manual_mapping:
-                st.session_state[widget_key] = manual_mapping[old_column]
-            else:
-                st.session_state.pop(widget_key, None)
-
-        table_columns = st.columns([3, 3, 2, 2])
-        for cell, label in zip(
-            table_columns,
-            [
-                "First workbook column",
-                "Second workbook column",
-                "Status",
-                "Mapping source",
-            ]
-        ):
-            cell.markdown(f"**{label}**")
-
-        for old_column in df1.columns:
-            new_columns = effective_mapping.get(old_column)
-            if isinstance(new_columns, (list, tuple)):
-                column_matches = list(new_columns)
-            else:
-                column_matches = [new_columns]
-
-            if new_columns is None or old_column in manual_mapping:
-                selected_column = manual_mapping.get(old_column)
-                options = [None] + list(df2.columns)
-                with st.container(border=True):
-                    cells = st.columns([3, 3, 2, 2])
-                    cells[0].write(str(old_column))
-                    selectbox_options = {
-                        "format_func": lambda value: (
-                            "No match found" if value is None else str(value)
-                        ),
-                        "label_visibility": "collapsed",
-                        "key": second_column_widget_keys[old_column],
-                    }
-                    if selectbox_options["key"] not in st.session_state:
-                        selectbox_options["index"] = options.index(
-                            selected_column
-                        )
-                    cells[1].selectbox(
-                        f"Second workbook column for {old_column}",
-                        options,
-                        **selectbox_options
-                    )
-                    cells[2].write(
-                        "Matched"
-                        if selected_column is not None
-                        else "No match found"
-                    )
-                    cells[3].write(
-                        "Manual selection"
-                        if old_column in manual_mapping
-                        else "Automatic matching"
-                    )
-                continue
-
-            for new_column in column_matches:
-                with st.container(border=True):
-                    cells = st.columns([3, 3, 2, 2])
-                    cells[0].write(str(old_column))
-                    cells[1].write(str(new_column))
-                    cells[2].write("Matched")
-                    cells[3].write(
-                        "Claude AI"
-                        if old_column in ai_mapping
-                        and ai_mapping[old_column] == new_column
-                        else "Automatic matching"
-                    )
-
-        if unmatched_columns:
-            with st.container(border=True):
-                cells = st.columns([3, 3, 2, 2])
-                cells[0].text("-")
-                cells[1].selectbox(
-                    "Unmatched second-workbook columns",
-                    options=unmatched_columns,
-                    format_func=str,
-                    label_visibility="collapsed",
-                    key=unmatched_column_widget_key,
-                )
-                cells[2].write("Unmatched")
-                cells[3].write("Automatic matching")
-
-        result_key = (
-            f"{mapping_key}_excluding-doj-esic-uan-v3_"
-            f"{hashlib.sha256(repr(effective_mapping).encode('utf-8')).hexdigest()[:12]}"
-        )
-
-        st.caption(
-            "For an unmatched first-workbook column, its dropdown lists all "
-            "second-workbook columns; selecting one moves that match. The "
-            "'-' row groups second-workbook columns that have no match. "
-            "Review the mapping before generating the report."
-        )
-
-        # --------------------------------------------------
-        # COMPARE WORKBOOKS
-        # --------------------------------------------------
-
-        if st.button(
-            "Compare workbooks and generate Excel report",
-            type="primary",
-            use_container_width=True
-        ):
-
-            with st.spinner(
-                "Comparing Excel columns and rows..."
-            ):
-
-                result = compare_workbooks(
-                    df1,
-                    df2,
-                    mapping=effective_mapping,
-                    threshold=threshold
-                )
-
-                excel_file = generate_excel_report(result)
-
-                st.session_state["report_bytes"] = excel_file
-
-                st.session_state["report_name"] = (
-                    "Excel_Comparison_Report.xlsx"
-                )
-
-                st.session_state["result"] = result
-
-                st.session_state["result_key"] = result_key
-
-                st.success(
-                    "Excel comparison completed successfully!"
-                )
-
-        # --------------------------------------------------
-        # DISPLAY RESULTS
-        # --------------------------------------------------
-
-        if (
-            "result" in st.session_state
-            and st.session_state.get("result_key") == result_key
-        ):
-
-            result = st.session_state["result"]
-
-            st.subheader("Comparison Summary")
-
-            m1, m2, m3 = st.columns(3)
-
-            m1.metric(
-                "Matched rows",
-                int(
-                    result["summary"].loc[
-                        0, "Matched rows"
-                    ]
-                )
-            )
-
-            m2.metric(
-                "Unmatched first-file rows",
-                int(
-                    result["summary"].loc[
-                        0, "Unmatched first-file rows"
-                    ]
-                )
-            )
-
-            m3.metric(
-                "Unmatched second-file rows",
-                int(
-                    result["summary"].loc[
-                        0, "Unmatched second-file rows"
-                    ]
-                )
-            )
-
-            # --------------------------------------------------
-            # RESULT TABS
-            # --------------------------------------------------
-
-            tab1, tab2, tab3 = st.tabs([
-                "Row Comparison",
-                "Column Comparison",
-                "Unmatched Rows"
-            ])
-
-            with tab1:
-
-                st.dataframe(
-                    result["rows"],
-                    use_container_width=True,
-                    height=420
-                )
-
-            with tab2:
-
-                st.dataframe(
-                    result["columns"],
-                    use_container_width=True
-                )
-
-            with tab3:
-
-                st.dataframe(
-                    result["unmatched"],
-                    use_container_width=True,
-                    height=350
-                )
-
-            # --------------------------------------------------
-            # DOWNLOAD REPORT
-            # --------------------------------------------------
-
-            st.download_button(
-                "⬇️ Download Comparison Excel",
-                data=st.session_state["report_bytes"],
-                file_name=st.session_state["report_name"],
-                mime=(
-                    "application/vnd.openxmlformats-officedocument."
-                    "spreadsheetml.sheet"
-                ),
-                type="primary",
-                use_container_width=True
-            )
-
-    except Exception as e:
-
-        st.error(
-            f"Could not read or compare these workbooks: {e}"
-        )
-
-else:
-
-    st.info(
-        "Upload two Excel files to begin. "
-        "The first file is treated as the baseline "
-        "and the second as the updated workbook."
+        report = generate_excel_report(result)
+        w["result"] = result
+        w["report_bytes"] = bytes(report) if not isinstance(report, bytes) else report
+        flash("Excel comparison completed successfully.", "success")
+    except Exception as exc:
+        flash(f"Could not compare these workbooks: {exc}", "error")
+    return redirect(url_for("index"))
+
+
+@app.get("/report")
+def download_report():
+    w = _workspace()
+    if not w.get("report_bytes"):
+        abort(404, "No comparison report is available. Run a comparison first.")
+    return send_file(
+        BytesIO(w["report_bytes"]),
+        as_attachment=True,
+        download_name="Excel_Comparison_Report.xlsx",
+        mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     )
 
+
+if __name__ == "__main__":
+    host = os.getenv("EXCEL_COMPARISON_HOST", "127.0.0.1")
+    port = int(os.getenv("EXCEL_COMPARISON_PORT", "8501"))
+    app.run(host=host, port=port, debug=os.getenv("FLASK_DEBUG", "false").lower() == "true")

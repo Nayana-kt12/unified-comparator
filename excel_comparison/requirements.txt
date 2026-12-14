@@ -1,4 +1,4 @@
-streamlit
+Flask>=3.0
 pandas
 openpyxl
 boto3

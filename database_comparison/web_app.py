@@ -1,3 +1,4 @@
+import os
 import logging
 from datetime import date, datetime
 
@@ -19,7 +20,8 @@ logger = logging.getLogger(__name__)
 
 @app.route("/", methods=["GET"])
 def index():
-    return render_template("index.html")
+    dashboard_url = os.getenv("DASHBOARD_URL", "http://127.0.0.1:8002/")
+    return render_template("index.html", dashboard_url=dashboard_url)
 
 
 @app.route("/api/plants", methods=["GET"])

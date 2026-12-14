@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Excel Smart Comparator</title>
+<style>
+:root{--navy:#123b63;--blue:#247ba0;--bg:#eaf2f8;--sidebar:#d6e6f5;--panel:#fff;--muted:#5c6b78;--line:#d7e2ec;--text:#193247;--green:#16805d;--yellow:#fff4cc;--red:#ffeded}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);font:14px/1.5 "Segoe UI",Arial,sans-serif;color:var(--text)}
+.app-shell{display:grid;grid-template-columns:285px minmax(0,1fr);min-height:100vh}.sidebar{background:var(--sidebar);padding:28px 20px;position:sticky;top:0;height:100vh;overflow:auto;border-right:1px solid #c5d8e8}.brand{font-size:14px;font-weight:700;color:var(--navy);letter-spacing:.04em;margin-bottom:26px}.sidebar h2{font-size:18px;margin:0 0 18px;color:var(--navy)}
+main{width:100%;max-width:1500px;margin:0 auto;padding:30px clamp(18px,3vw,42px) 50px}.hero{background:linear-gradient(120deg,var(--navy),var(--blue));color:white;padding:24px 28px;border-radius:16px;margin-bottom:22px;box-shadow:0 8px 22px #123b6318}.hero h1{margin:0 0 7px;font-size:28px;color:white}.hero p{margin:0;color:#eaf5ff;max-width:850px}.section{background:var(--panel);padding:22px;border-radius:14px;margin:18px 0;box-shadow:0 4px 16px #173c5b0d;border:1px solid var(--line)}
+h2.section-heading{font-size:19px;margin:0 0 17px;color:var(--navy)}h3{font-size:15px;margin:0 0 10px;color:#244761}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}.field{min-width:0}label{display:block;font-weight:600;margin:12px 0 6px;color:#29465d}input:not([type=checkbox]):not([type=range]),select{width:100%;padding:10px 11px;border:1px solid #bdcbd8;border-radius:8px;background:#fff;color:var(--text);font:inherit}input[type=checkbox]{width:auto;accent-color:var(--navy)}input[type=range]{width:100%;accent-color:var(--navy)}input:focus,select:focus{outline:3px solid #247ba022;border-color:var(--blue)}
+button,.button{display:inline-block;background:var(--navy);color:white;padding:10px 16px;border:0;border-radius:8px;text-decoration:none;cursor:pointer;font:600 14px "Segoe UI",Arial,sans-serif}button:hover,.button:hover{background:var(--blue)}.secondary{background:#e7f0f7;color:var(--navy)}.secondary:hover{background:#d4e5f2;color:var(--navy)}.muted,.hint{color:var(--muted);font-size:12px}.hint{margin:6px 0 0}.flash{padding:12px 15px;border-radius:8px;margin:10px 0}.success{background:#e6f6ed;color:#17643a}.error{background:#ffeded;color:#9b2222}.topline{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:14px}.back{font-size:13px;color:var(--navy);text-decoration:none;font-weight:600}.back:hover{text-decoration:underline}
+.metric{font-size:24px;font-weight:700;color:var(--navy)}.metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}.metricbox{background:#f2f7fb;padding:15px;border-radius:10px}.preview-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}.preview-panel{min-width:0}.table-wrap{overflow:auto;max-height:430px;border:1px solid var(--line);border-radius:9px}table{border-collapse:collapse;width:100%;font-size:12px;background:#fff}th,td{padding:9px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top;white-space:nowrap}th{background:#edf4f9;color:#244761;font-weight:700;position:sticky;top:0}.table-wrap tr:last-child td{border-bottom:0}
+.mapping-head,.mapping-row{display:grid;grid-template-columns:minmax(150px,1.25fr) minmax(150px,1.25fr) minmax(95px,.7fr) minmax(130px,.9fr);gap:12px;align-items:center}.mapping-head{font-weight:700;color:#29465d;background:#edf4f9;padding:11px;border-radius:8px}.mapping-row{padding:10px 11px;border-bottom:1px solid var(--line)}.mapping-row form{display:contents}.mapping-row select{min-width:0}.status{display:inline-block;padding:4px 9px;border-radius:20px;background:#e8f2f8;color:#1a5677;font-size:12px}.status.no-match{background:#ffeded;color:#9b2222}.status.manual{background:#fff4cc;color:#785800}.actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.sidebar .hint{line-height:1.5}.sidebar .divider{border:0;border-top:1px solid #bdd2e3;margin:22px 0}.sidebar button{width:100%;margin-top:12px}.sidebar .checkline{display:flex;gap:8px;align-items:flex-start;font-weight:600}.sidebar .checkline input{margin-top:4px}.sidebar .small{font-size:11px;line-height:1.5;color:#536c80}
+@media(max-width:900px){.app-shell{grid-template-columns:1fr}.sidebar{position:relative;height:auto;border-right:0;border-bottom:1px solid #c5d8e8}.preview-grid{grid-template-columns:1fr}.mapping-head{display:none}.mapping-row{grid-template-columns:1fr 1fr}.mapping-row form{display:contents}.mapping-row>div:nth-child(3),.mapping-row>div:nth-child(4){align-self:start}}
+@media(max-width:600px){main{padding:18px 12px 35px}.grid,.metrics{grid-template-columns:1fr}.hero{padding:20px}.hero h1{font-size:23px}.section{padding:16px}.mapping-row{grid-template-columns:1fr}.topline{align-items:flex-start;flex-direction:column}}
+</style>
+</head>
+<body>
+<div class="app-shell">
+<aside class="sidebar">
+  <div class="brand">UNIFIED COMPARATOR</div>
+  <h2>Settings</h2>
+  <form method="post" enctype="multipart/form-data" id="upload-form">
+    <label class="checkline"><input type="checkbox" name="use_bedrock" {% if not w or w.settings.use_bedrock %}checked{% endif %}> <span>Use Claude Sonnet via AWS Bedrock</span></label>
+    <p class="hint">Claude AI identifies abbreviations and semantically equivalent column names.</p>
+    <label for="model-id">Claude Sonnet Bedrock model ID</label>
+    <input id="model-id" name="model_id" value="{{ w.settings.model_id if w.get('settings') else 'global.anthropic.claude-sonnet-5-5' }}">
+    <label for="region">AWS region</label>
+    <input id="region" name="region" value="{{ w.settings.region if w.get('settings') else request.args.get('region','ap-south-1') }}">
+    <label for="threshold">Row match threshold: <strong id="thresholdValue">0.75</strong></label>
+    <input id="threshold" type="range" min="0.50" max="1.00" step="0.05" value="{{ w.settings.threshold if w.get('settings') else 0.75 }}" name="threshold" oninput="document.getElementById('thresholdValue').textContent=Number(this.value).toFixed(2)">
+    <p class="hint">Used when there is no common ID column. Controls row similarity matching.</p>
+    <hr class="divider">
+    <p class="small">AWS credentials are read using the standard AWS credential chain.</p>
+    <p class="small">Settings are applied when you upload both workbooks.</p>
+  </form>
+</aside>
+<main>
+  <div class="topline"><a class="back" href="{{ dashboard_url }}">← Back to dashboard</a><span class="muted">Excel Comparison</span></div>
+  <header class="hero"><h1>📊 Excel Smart Comparator</h1><p>Compare two workbooks, identify matching columns and rows, calculate numeric differences and export an audit-ready Excel report.</p></header>
+  {% with messages=get_flashed_messages(with_categories=true) %}{% for category,message in messages %}<div class="flash {{category}}">{{message}}</div>{% endfor %}{% endwith %}
+
+  <section class="section">
+    <h2 class="section-heading">1. Upload workbooks</h2>
+    <form method="post" enctype="multipart/form-data" id="workbook-form">
+      <div class="grid">
+        <div class="field"><label for="old-file">First Excel file (baseline)</label><input id="old-file" type="file" name="old_file" accept=".xlsx,.xlsm,.xls" required></div>
+        <div class="field"><label for="new-file">Second Excel file (new version)</label><input id="new-file" type="file" name="new_file" accept=".xlsx,.xlsm,.xls" required></div>
+      </div>
+      <input type="hidden" name="use_bedrock" id="upload-bedrock">
+      <input type="hidden" name="model_id" id="upload-model">
+      <input type="hidden" name="region" id="upload-region">
+      <input type="hidden" name="threshold" id="upload-threshold">
+      <p class="muted">Supported formats: .xlsx, .xlsm and .xls. Uploading new workbooks replaces the current comparison workspace.</p>
+      <button type="submit" class="secondary">Upload selected workbooks</button>
+    </form>
+  </section>
+
+  {% if w.get('df1') is not none and w.get('df2') is not none %}
+  <section class="section">
+    <h2 class="section-heading">2. Select worksheets</h2>
+    <form method="post" action="{{url_for('select_sheets')}}">
+      <div class="grid">
+        <div><label>First workbook sheet</label><select name="old_sheet">{% for s in w.old_sheets %}<option value="{{s}}" {% if s==w.old_sheet %}selected{% endif %}>{{s}}</option>{% endfor %}</select></div>
+        <div><label>Second workbook sheet</label><select name="new_sheet">{% for s in w.new_sheets %}<option value="{{s}}" {% if s==w.new_sheet %}selected{% endif %}>{{s}} — {{w.sheet_scores.get(s,0)}} matching headers{% if s==w.recommended_sheet %} (recommended){% endif %}</option>{% endfor %}</select></div>
+      </div>
+      <input type="hidden" name="model_id" value="{{w.settings.model_id}}"><input type="hidden" name="region" value="{{w.settings.region}}"><input type="hidden" name="threshold" value="{{w.settings.threshold}}">
+      <label class="checkline"><input type="checkbox" name="use_bedrock" {% if w.settings.use_bedrock %}checked{% endif %}> Use Claude Sonnet via AWS Bedrock</label>
+      <button type="submit">Apply worksheet selection</button>
+      <p class="muted">Recommended second sheet: {{w.recommended_sheet}} ({{w.sheet_scores.get(w.recommended_sheet,0)}} matching headers).</p>
+    </form>
+  </section>
+
+  <section class="section">
+    <h2 class="section-heading">3. Workbook preview</h2>
+    <div class="preview-grid">
+      <div class="preview-panel"><h3>First workbook · {{w.old_sheet}}</h3><div class="metric">{{"{:,}".format(w.df1|length)}} rows · {{w.df1.columns|length}} columns</div><p class="muted">Detected header: Excel row {{w.df1.attrs.get('detected_header_row','not found')}}</p><div class="table-wrap">{{w.df1.head(8).to_html(index=False,border=0) | safe}}</div></div>
+      <div class="preview-panel"><h3>Second workbook · {{w.new_sheet}}</h3><div class="metric">{{"{:,}".format(w.df2|length)}} rows · {{w.df2.columns|length}} columns</div><p class="muted">Detected header: Excel row {{w.df2.attrs.get('detected_header_row','not found')}}</p><div class="table-wrap">{{w.df2.head(8).to_html(index=False,border=0) | safe}}</div></div>
+    </div>
+  </section>
+
+  <section class="section">
+    <h2 class="section-heading">4. Column mapping</h2>
+    {% if w.ai_error %}<div class="flash error">Claude Bedrock error: {{w.ai_error}}</div>{% elif w.settings.use_bedrock %}<p class="muted">Claude identified {{w.ai_mapping|length}} column matches.</p>{% endif %}
+    <p class="muted">Review automatic and AI matches. Manual selections override automatic matches and enforce one-to-one ownership.</p>
+    <div class="mapping-head"><div>First workbook column</div><div>Second workbook column</div><div>Status</div><div>Mapping source</div></div>
+    {% for old_col in w.df1.columns %}
+      {% set mapped=w.effective_mapping.get(old_col) %}
+      {% if mapped is string or mapped is none %}
+        <div class="mapping-row">
+          <div><strong>{{old_col}}</strong></div>
+          <form method="post" action="{{url_for('update_mapping')}}">
+            <input type="hidden" name="old_column" value="{{old_col}}">
+            <div><select name="new_column"><option value="">No match found</option>{% for col in w.df2.columns %}<option value="{{col}}" {% if mapped==col or w.manual_mapping.get(old_col)==col %}selected{% endif %}>{{col}}</option>{% endfor %}</select></div>
+            <div><button class="secondary" type="submit">Save mapping</button></div>
+          </form>
+          <div><span class="status {% if mapped is none %}no-match{% endif %}">{% if mapped is none %}No match found{% else %}Matched{% endif %}</span></div>
+          <div><span class="muted">{% if old_col in w.manual_mapping %}Manual selection{% elif mapped is none %}Not mapped{% elif w.ai_mapping.get(old_col)==mapped %}Claude AI{% else %}Automatic matching{% endif %}</span></div>
+        </div>
+      {% else %}
+        {% for target in mapped %}
+        <div class="mapping-row"><div><strong>{{old_col}}</strong></div><div>{{target}}</div><div><span class="status">Matched</span></div><div><span class="muted">{% if w.ai_mapping.get(old_col)==target %}Claude AI{% else %}Automatic matching{% endif %}</span></div></div>
+        {% endfor %}
+      {% endif %}
+    {% endfor %}
+    {% if w.unmatched_columns %}<p><strong>Unmatched second-workbook columns:</strong> {{w.unmatched_columns|join(', ')}}</p>{% endif %}
+  </section>
+
+  <section class="section">
+    <h2 class="section-heading">5. Run comparison</h2>
+    <p class="muted">Row match threshold: {{w.settings.threshold}}. The existing compare_workbooks() business logic is used without modification.</p>
+    <form method="post" action="{{url_for('compare')}}"><button type="submit">Compare workbooks and generate Excel report</button></form>
+  </section>
+
+  {% if w.result %}
+  <section class="section">
+    <h2 class="section-heading">6. Comparison summary</h2>
+    <div class="metrics">
+      <div class="metricbox"><div class="muted">Matched rows</div><div class="metric">{{w.result.summary.loc[0,'Matched rows']|int}}</div></div>
+      <div class="metricbox"><div class="muted">Unmatched first-file rows</div><div class="metric">{{w.result.summary.loc[0,'Unmatched first-file rows']|int}}</div></div>
+      <div class="metricbox"><div class="muted">Unmatched second-file rows</div><div class="metric">{{w.result.summary.loc[0,'Unmatched second-file rows']|int}}</div></div>
+    </div>
+    <h3 style="margin-top:20px">Row comparison</h3><div class="table-wrap">{{w.result.rows.to_html(index=False,border=0) | safe}}</div>
+    <h3 style="margin-top:20px">Column comparison</h3><div class="table-wrap">{{w.result.columns.to_html(index=False,border=0) | safe}}</div>
+    <h3 style="margin-top:20px">Unmatched rows</h3><div class="table-wrap">{{w.result.unmatched.to_html(index=False,border=0) | safe}}</div>
+    <p style="margin-top:18px"><a class="button" href="{{url_for('download_report')}}">⬇ Download Comparison Excel</a></p>
+  </section>
+  {% endif %}
+  {% endif %}
+</main>
+</div>
+<script>
+// Keep upload settings in the sidebar, matching the original Streamlit settings panel.
+document.getElementById('workbook-form').addEventListener('submit', function(){
+  const side = document.getElementById('upload-form');
+  document.getElementById('upload-bedrock').value = side.querySelector('[name="use_bedrock"]').checked ? 'on' : '';
+  document.getElementById('upload-model').value = side.querySelector('[name="model_id"]').value;
+  document.getElementById('upload-region').value = side.querySelector('[name="region"]').value;
+  document.getElementById('upload-threshold').value = side.querySelector('[name="threshold"]').value;
+});
+</script>
+</body></html>

@@ -29,6 +29,10 @@ def start_services():
     env = os.environ.copy()
     db_env = env.copy()
     db_env["PORT"] = str(DB_PORT)
+<<<<<<< HEAD
+=======
+    db_env["DASHBOARD_URL"] = f"http://{HOST}:{DASHBOARD_PORT}/"
+>>>>>>> 774d032 (Update Unified Comparator Flask application)
     db = subprocess.Popen(
         [sys.executable, "web_app.py"],
         cwd=DB_DIR,
@@ -36,6 +40,7 @@ def start_services():
     )
     child_processes.append(db)
 
+<<<<<<< HEAD
     excel = subprocess.Popen(
         [
             sys.executable, "-m", "streamlit", "run", "app.py",
@@ -45,6 +50,16 @@ def start_services():
         ],
         cwd=EXCEL_DIR,
         env=env,
+=======
+    excel_env = env.copy()
+    excel_env["EXCEL_COMPARISON_HOST"] = HOST
+    excel_env["EXCEL_COMPARISON_PORT"] = str(EXCEL_PORT)
+    excel_env["DASHBOARD_URL"] = f"http://{HOST}:{DASHBOARD_PORT}/"
+    excel = subprocess.Popen(
+        [sys.executable, "app.py"],
+        cwd=EXCEL_DIR,
+        env=excel_env,
+>>>>>>> 774d032 (Update Unified Comparator Flask application)
     )
     child_processes.append(excel)
 

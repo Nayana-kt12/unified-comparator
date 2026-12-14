@@ -4,6 +4,9 @@ pyodbc>=5.0
 psycopg2-binary>=2.9
 openpyxl>=3.1
 boto3>=1.35
+<<<<<<< HEAD
 streamlit
+=======
+>>>>>>> 774d032 (Update Unified Comparator Flask application)
 pandas
 xlrd
